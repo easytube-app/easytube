@@ -1,4 +1,5 @@
-# Brings each new version here, after checking that the files are whole.
+# Brings each new version here, after checking that the files are whole. A file that was added or
+# changed later in the same version is brought too.
 name: New version
 on:
   schedule:
@@ -21,15 +22,24 @@ jobs:
           gh api "repos/$SOURCE/releases/latest" > new.json
           tag=$(jq -r .tag_name new.json)
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "strange version"; exit 1; }
-          if gh release view "$tag" > /dev/null 2>&1; then echo "$tag is here already"; exit 0; fi
+          files='.assets[] | select(.name | test("^(EasyTube[.]exe|easytube-tv-[0-9.]+[.]ipk)$")) | "\(.name) \(.digest)"'
+          jq -r "$files" new.json | sort > theirs
+          grep -q '^EasyTube.exe sha256:' theirs
+          : > ours
+          is_here=no
+          if gh api "repos/$GH_REPO/releases/tags/$tag" > here.json 2> /dev/null; then
+            is_here=yes
+            jq -r "$files" here.json | sort > ours
+          fi
+          comm -23 theirs ours | cut -d' ' -f1 > missing
+          if [ ! -s missing ]; then echo "$tag is here already"; exit 0; fi
           mkdir files
-          gh release download "$tag" --repo "$SOURCE" --dir files --pattern 'EasyTube.exe' --pattern 'easytube-tv-*.ipk'
-          test -s files/EasyTube.exe
-          ls files/*.ipk
+          while read -r name; do gh release download "$tag" --repo "$SOURCE" --dir files --pattern "$name"; done < missing
           for file in files/*; do
             told=$(jq -r --arg name "$(basename "$file")" '.assets[] | select(.name == $name) | .digest' new.json)
             [ "$told" = "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ] || { echo "$file is damaged"; exit 1; }
           done
+          if [ $is_here = yes ]; then gh release upload "$tag" files/* --clobber; exit 0; fi
           jq -r .body new.json > notes.md
           if grep -qiF "${SOURCE%%/*}" notes.md; then echo "the notes carry the source"; exit 1; fi
           gh release create "$tag" files/* --title "EasyTube ${tag#v}" --notes-file notes.md --latest
